@@ -106,6 +106,7 @@ label{display:flex;flex-direction:column;gap:5px;font-size:13px;font-weight:600;
 .inrow input{flex:1;min-width:0}
 .filebtn{position:relative;overflow:hidden}
 .filebtn input{position:absolute;inset:0;opacity:0;cursor:pointer;padding:0}
+#live{position:fixed;inset:0;z-index:50;background:#000;display:flex;flex-direction:column}#live video{flex:1;min-height:0;width:100%;object-fit:cover}#live .frame{position:absolute;left:8%;right:8%;top:50%;height:150px;transform:translateY(-50%);border:3px solid #fff;border-radius:14px;box-shadow:0 0 0 100vmax rgb(0 0 0 / .45);pointer-events:none}#live .frame.hit{border-color:#4cc683}#live .lbar{position:absolute;left:0;right:0;bottom:0;padding:16px 16px calc(16px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;gap:10px;background:linear-gradient(transparent,rgb(0 0 0 / .8))}#live .lmsg{color:#fff;text-align:center;font-weight:600;min-height:1.4em}#live .lrow{display:flex;gap:10px;justify-content:center}
 .photo{display:flex;gap:12px;align-items:center}
 .photo .pv{width:84px;height:84px;border-radius:12px;background:var(--tint-soft);flex:none;display:grid;place-items:center;color:var(--tint);overflow:hidden}
 .photo .pv img{width:100%;height:100%;object-fit:cover}
@@ -276,7 +277,7 @@ body.cashier .owner-only,body:not(.cashier) .cashier-only{display:none!important
         <input id="bc-in" inputmode="numeric" placeholder="Отсканируйте или введите код" aria-label="Штрихкод">
         <button class="btn" type="submit">Найти</button>
       </form>
-      <span class="btn ghost filebtn" id="bc-cam">Сфотографировать штрихкод<input id="bc-photo" type="file" accept="image/*" capture="environment" aria-label="Фото штрихкода"></span>
+      <span class="btn ghost filebtn" id="bc-cam">Сканировать камерой<input id="bc-photo" type="file" accept="image/*" capture="environment" aria-label="Фото штрихкода"></span>
       <p class="hint">Сканер штрихкодов (USB или Bluetooth) работает сразу: просто отсканируйте товар на любом экране админки.</p>
       <div id="bc-res"></div>
       <div class="actions"><div><button type="button" class="btn ghost" data-close="">Закрыть</button></div></div>
@@ -300,7 +301,7 @@ body.cashier .owner-only,body:not(.cashier) .cashier-only{display:none!important
       </div>
       <datalist id="catList"></datalist>
       <label>Штрихкод
-        <span class="inrow"><input id="f-bc" inputmode="numeric" placeholder="необязательно"><span class="btn ghost filebtn">Фото<input id="f-bc-photo" type="file" accept="image/*" capture="environment" aria-label="Сфотографировать штрихкод"></span></span>
+        <span class="inrow"><input id="f-bc" inputmode="numeric" placeholder="необязательно"><span class="btn ghost filebtn">Сканер<input id="f-bc-photo" type="file" accept="image/*" capture="environment" aria-label="Сфотографировать штрихкод"></span></span>
       </label>
       <div class="grid2">
         <label>Закупка, сом<input id="f-cost" type="number" min="0" step="1" inputmode="numeric" placeholder="0"></label>
@@ -322,7 +323,7 @@ body.cashier .owner-only,body:not(.cashier) .cashier-only{display:none!important
     <form class="panel" id="opForm" autocomplete="off">
       <h2 id="opTitle">Продажа</h2>
       <div id="cartBox" style="display:flex;flex-direction:column;gap:10px">
-        <div class="inrow"><input id="o-find" placeholder="Название или штрихкод" aria-label="Добавить товар в чек" autocomplete="off"><span class="btn ghost filebtn" id="o-cam">Фото ШК<input id="o-photo" type="file" accept="image/*" capture="environment" aria-label="Сфотографировать штрихкод"></span></div>
+        <div class="inrow"><input id="o-find" placeholder="Название или штрихкод" aria-label="Добавить проданный товар" autocomplete="off"><span class="btn ghost filebtn" id="o-cam">Сканер<input id="o-photo" type="file" accept="image/*" capture="environment" aria-label="Сфотографировать штрихкод"></span></div>
         <div class="card list" id="o-sugg" hidden=""></div>
         <div class="chead" id="o-head"><span>Товар</span><span>Кол-во</span><span>Цена</span><span></span></div>
         <div class="card list" id="o-lines"></div>
@@ -494,7 +495,7 @@ const OPS = {
 let role="owner", gotItems=false, gotOps=false, migrated=false;
 let rawItems=[], prices={};
 let items=[], ops=[], settings={}, view="home", period="day", sec="acc", cat="Все", editing=null, opType=null, photo=null;
-let db=null, local=false, assetsP=null;
+let db=null, local=false, assetsP=null, ghMode=false;
 { const v=lsGet("jk-view"); if(["home","goods","log"].includes(v)) view=v; const s=lsGet("jk-sec"); if(s==="ps"||s==="acc") sec=s; }
 
 function status(t){ $("#status").textContent=t||""; }
@@ -557,6 +558,7 @@ function pageSource(cat){
     + '<script id="src">'+js+'<\/script></body></html>';
 }
 async function publishShop(btn){
+  if(ghMode) return ghPublishShop(btn);
   const art = window.claude ? await window.claude.use("artifact") : null;
   if(!art){ status("Обновить витрину можно только на опубликованной странице."); return; }
   const cat={updated:Date.now(), shop:buildShop(), items:buildCatalogItems()};
@@ -750,6 +752,70 @@ document.addEventListener("keydown",e=>{
   if(e.key.length===1 && !e.ctrlKey && !e.metaKey){ const now=Date.now(); if(now-kbT>80) kb=""; kb+=e.key; kbT=now; }
 });
 
+/* ---- live camera scanner ---- */
+let liveStop=null;
+function beep(){ try{ navigator.vibrate&&navigator.vibrate(60); const A=window.AudioContext||window.webkitAudioContext; if(!A) return; const a=beep.ctx||(beep.ctx=new A()), o=a.createOscillator(), g=a.createGain(); o.frequency.value=1600; g.gain.value=.15; o.connect(g); g.connect(a.destination); o.start(); o.stop(a.currentTime+.09); }catch(e){} }
+async function liveScan(onCode, opts){
+  opts=opts||{};
+  if(!(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia)) return false;
+  let stream; try{ stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"},width:{ideal:1280},height:{ideal:720}},audio:false}); }
+  catch(e){ status("Нет доступа к камере. Разрешите камеру для этого сайта в настройках браузера."); return false; }
+  const box=document.createElement("div"); box.id="live";
+  box.innerHTML='<video playsinline muted autoplay></video><div class="frame"></div><div class="lbar"><div class="lmsg">Наведите камеру на штрихкод</div><div class="lrow"><button type="button" class="btn">Готово</button></div></div>';
+  document.body.append(box); beep.ctx||beep();
+  const v=box.querySelector("video"), fr=box.querySelector(".frame"), msg=box.querySelector(".lmsg");
+  v.srcObject=stream; try{ await v.play(); }catch(e){}
+  let det=null; if("BarcodeDetector" in window){ try{ det=new BarcodeDetector(); }catch(e){} }
+  let zx=null, zxHints=null;
+  if(!det){ try{ await loadZXing(); zx=new ZXing.MultiFormatReader(); zxHints=new Map(); zxHints.set(ZXing.DecodeHintType.TRY_HARDER,true); zx.setHints(zxHints); }catch(e){ zx=null; } if(!zx){ stream.getTracks().forEach(t=>t.stop()); box.remove(); status("Живой сканер не загрузился (нет интернета?). Нажмите ещё раз, чтобы сфотографировать штрихкод."); return false; } }
+  const cv=document.createElement("canvas"), cx=cv.getContext("2d",{willReadFrequently:true});
+  let alive=true, last="", lastT=0, busy=false;
+  const stop=()=>{ if(!alive) return; alive=false; stream.getTracks().forEach(t=>t.stop()); box.remove(); liveStop=null; };
+  liveStop=stop;
+  box.querySelector(".btn").onclick=stop;
+  async function tick(){
+    if(!alive) return;
+    if(!busy && v.videoWidth){
+      busy=true; let code=null;
+      try{
+        if(det){ const r=await det.detect(v); if(r&&r[0]) code=r[0].rawValue; }
+        else if(zx){
+          const w=v.videoWidth, h=v.videoHeight, cw=Math.round(w*.9), ch=Math.round(h*.45);
+          cv.width=cw; cv.height=ch; cx.drawImage(v,(w-cw)/2,(h-ch)/2,cw,ch,0,0,cw,ch);
+          try{ const bm=new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(new ZXing.HTMLCanvasElementLuminanceSource(cv))); const r=zx.decode(bm); code=r.getText?r.getText():r.text; }catch(e){}
+        }
+      }catch(e){}
+      busy=false;
+      if(code){ code=String(code).trim(); const now=Date.now();
+        const same=code===last && now-lastT<1500; if(code===last) lastT=now;
+        if(code && !same){
+          last=code; lastT=now; beep(); fr.classList.add("hit"); setTimeout(()=>fr.classList.remove("hit"),400);
+          if(opts.multi){ const t=onCode(code); msg.textContent=t||("Добавлено: "+code); }
+          else { stop(); onCode(code); return; }
+        }
+      }
+    }
+    setTimeout(tick, det?120:200);
+  }
+  tick();
+  return true;
+}
+function hookLive(inputSel, onCode, opts){
+  const inp=$(inputSel); if(!inp) return;
+  inp.addEventListener("click",async e=>{
+    if(inp.dataset.fallback){ delete inp.dataset.fallback; return; }
+    if(!(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia)) return;
+    e.preventDefault();
+    const ok=await liveScan(onCode, typeof opts==="function"?opts():opts);
+    if(!ok){ inp.dataset.fallback="1"; }
+  });
+}
+hookLive("#bc-photo", c=>{ closeSheets(); openBc(c); });
+hookLive("#f-bc-photo", c=>{ $("#f-bc").value=c; status("Штрихкод: "+c); });
+hookLive("#o-photo", c=>{ const it=items.find(i=>(i.barcode||"")===c); addByCode(c); return it?("Добавлено: "+it.name):("Нет товара с кодом "+c); }, {multi:true});
+$("#fabBc").onclick=async()=>{ if(!(await liveScan(c=>openBc(c)))) openBc(); };
+document.addEventListener("keydown",e=>{ if(e.key==="Escape"&&liveStop) liveStop(); });
+
 /* ---- item form ---- */
 function fillCats(){ const dl=$("#catList"); dl.innerHTML=""; catsFor($("#f-sec").value).forEach(c=>{const o=document.createElement("option");o.value=c;dl.append(o);}); }
 function updCalc(){ const c=+$("#f-cost").value||0,p=+$("#f-price").value||0; $("#calc").textContent=c>0&&p>0?`Прибыль с одной штуки: ${fmt(p-c)} сом (${Math.round((p-c)/c*100)}%)`:""; }
@@ -816,7 +882,7 @@ function cartTotal(){ return cart.reduce((a,l)=>a+(l.qty||0)*(l.price||0),0); }
 function renderCart(){
   const box=$("#o-lines"); box.innerHTML="";
   $("#o-head").hidden=!cart.length;
-  if(!cart.length){ const e=document.createElement("div"); e.className="empty"; e.textContent="Чек пуст. Нажмите на товар в списке выше, отсканируйте штрихкод или начните вводить название."; box.append(e); }
+  if(!cart.length){ const e=document.createElement("div"); e.className="empty"; e.textContent="Пока ничего не выбрано. Нажмите на товар в списке выше, отсканируйте штрихкод или начните вводить название."; box.append(e); }
   cart.forEach((l,idx)=>{
     const it=items.find(i=>i.id===l.id); if(!it) return;
     const row=document.createElement("div"); row.className="cline";
@@ -827,7 +893,7 @@ function renderCart(){
     const pr=document.createElement("input"); pr.type="number"; pr.min="0"; pr.step="1"; pr.inputMode="numeric"; pr.value=l.price||""; pr.placeholder="цена"; pr.onfocus=()=>pr.select(); pr.setAttribute("aria-label","Цена за штуку");
     pr.oninput=()=>{ l.price=Math.max(0,Math.round(+pr.value||0)); updOpCalc(); };
     [q,pr].forEach(el=>el.addEventListener("keydown",e=>{ if(e.key==="Enter"){ e.preventDefault(); $("#o-find").focus(); } }));
-    const x=document.createElement("button"); x.type="button"; x.className="x"; x.textContent="×"; x.setAttribute("aria-label","Убрать из чека"); x.onclick=()=>{ cart.splice(idx,1); renderCart(); };
+    const x=document.createElement("button"); x.type="button"; x.className="x"; x.textContent="×"; x.setAttribute("aria-label","Убрать из списка"); x.onclick=()=>{ cart.splice(idx,1); renderCart(); };
     row.append(nm,q,pr,x); box.append(row);
   });
   updOpCalc();
@@ -835,7 +901,7 @@ function renderCart(){
 function addToCart(it){
   const l=cart.find(x=>x.id===it.id);
   if(l) l.qty++; else cart.push({id:it.id,qty:1,price:Number(it[OPS[opType].priceFrom])||0});
-  if(opType==="sale"&&!(Number(it.price)>0)) status(`У «${it.name}» нет цены продажи. Впишите цену в чеке${role==="owner"?"":" или через «Цена»"}.`);
+  if(opType==="sale"&&!(Number(it.price)>0)) status(`У «${it.name}» нет цены продажи. Впишите цену в списке${role==="owner"?"":" или через «Цена»"}.`);
   renderCart();
 }
 function addByCode(code){
@@ -901,7 +967,7 @@ $("#opForm").onsubmit=async e=>{
   if(isCartOp(opType)){
     if(e.submitter&&e.submitter.id!=="opSave") return;
     const lines=cart.filter(l=>l.qty>0&&items.some(i=>i.id===l.id));
-    if(!lines.length){ status("Добавьте в чек хотя бы один товар."); return; }
+    if(!lines.length){ status("Добавьте хотя бы один проданный товар."); return; }
     const tot=cartTotal(), check=newId("c"); closeSheets();
     try{
       for(const l of lines){ const it=items.find(i=>i.id===l.id);
@@ -966,14 +1032,16 @@ async function inlinePhoto(src){
 $("#v-download").onclick=async e=>{
   const btn=e.currentTarget;
   const dl=window.claude?await window.claude.use("downloads"):null;
-  if(!dl){ status("Скачивание недоступно в этом просмотре."); return; }
+  if(!dl && !ghMode){ status("Скачивание недоступно в этом просмотре."); return; }
   const list=buildCatalogItems();
   if(!list.length){ status("Сначала добавьте свои товары: примеры на сайт не попадают."); return; }
   btn.disabled=true; btn.textContent="Готовлю файл…";
   try{
     const out=[]; for(const i of list) out.push({...i, photo: await inlinePhoto(i.photo)});
     const html=pageSource({updated:Date.now(), shop:buildShop(), items:out});
-    await dl.save({filename:"index.html", data:new Blob([html],{type:"text/html"})});
+    const blob=new Blob([html],{type:"text/html"});
+    if(dl) await dl.save({filename:"index.html", data:blob});
+    else { const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download="index.html"; document.body.append(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),5000); }
     status("Файл index.html сохранён. Загрузите его в GitHub.");
   }catch(err){ if(err?.code!=="declined") status("Не удалось сохранить файл."); }
   finally{ btn.disabled=false; btn.textContent="Скачать сайт для GitHub"; }
@@ -1016,5 +1084,107 @@ setMode("shop");
   setMode(role==="owner"&&lsGet("jk-mode")==="shop"?"shop":"admin");
   startAdmin();
 })();
+
+/* ---- GitHub: edit the site right from GitHub Pages ---- */
+const GH=(()=>{ const h=location.hostname.match(/^([^.]+)\.github\.io$/i); if(!h) return null; const r=location.pathname.split("/").filter(Boolean)[0]||(h[1]+".github.io"); return {owner:h[1], repo:r, path:"index.html"}; })();
+const GH_TOKEN="jk-gh-token", GH_SYNC="jk-gh-sync";
+async function gh(method, url, token, body){
+  const r=await fetch("https://api.github.com"+url,{method, cache:"no-store", headers:{"Accept":"application/vnd.github+json","Authorization":"Bearer "+token,"X-GitHub-Api-Version":"2022-11-28",...(body?{"Content-Type":"application/json"}:{})}, body:body?JSON.stringify(body):undefined});
+  let j=null; try{ j=await r.json(); }catch(e){}
+  if(!r.ok){ const e=new Error((j&&j.message)||("HTTP "+r.status)); e.status=r.status; throw e; }
+  return j;
+}
+function b64utf8(str){ const b=new TextEncoder().encode(str); let r=""; for(let i=0;i<b.length;i+=0x8000) r+=String.fromCharCode.apply(null,b.subarray(i,i+0x8000)); return btoa(r); }
+function ghErr(e){
+  if(!e||!e.status) return "Нет связи с GitHub. Проверьте интернет.";
+  if(e.status===401) return "Токен GitHub не подходит или истёк. Выйдите и войдите заново.";
+  if(e.status===403||e.status===404) return "У токена нет права записи в репозиторий "+GH.repo+".";
+  if(e.status===413||e.status===422) return "Сайт получился слишком большим. Уберите часть фото.";
+  return "GitHub ответил ошибкой: "+e.message;
+}
+async function ghPutFile(html){
+  const token=lsGet(GH_TOKEN), url=`/repos/${GH.owner}/${GH.repo}/contents/${GH.path}`;
+  for(let attempt=0; attempt<2; attempt++){
+    let sha; try{ sha=(await gh("GET", url+"?t="+Date.now(), token)).sha; }catch(e){ if(e.status!==404) throw e; }
+    try{ return await gh("PUT", url, token, {message:"Обновление каталога "+new Date().toLocaleString("ru-RU"), content:b64utf8(html), ...(sha?{sha}:{})}); }
+    catch(e){ if(e.status===409&&attempt===0) continue; throw e; }
+  }
+}
+async function ghPublishShop(btn){
+  if(!lsGet(GH_TOKEN)){ ghLogin(()=>ghPublishShop(btn)); return; }
+  const list=buildCatalogItems();
+  if(!list.length){ status("Сначала добавьте товары: пустой каталог не публикую."); return; }
+  const label=btn?btn.textContent:"";
+  if(btn){ btn.disabled=true; btn.textContent="Публикую…"; }
+  status("Публикую сайт на GitHub…");
+  try{
+    const out=[]; for(const i of list) out.push({...i, photo: await inlinePhoto(i.photo)});
+    const cat={updated:Date.now(), shop:buildShop(), items:out};
+    await ghPutFile(pageSource(cat));
+    CATALOG=cat; lsSet(GH_SYNC, String(cat.updated));
+    closeSheets(); renderAll();
+    status("Готово! Клиенты увидят изменения через 1–2 минуты.");
+  }catch(e){ status(ghErr(e)); }
+  finally{ if(btn){ btn.disabled=false; btn.textContent=label; } }
+}
+function ghSyncFromSite(){
+  /* bring in what's published on the site (first login, or published from another phone) */
+  const last=Number(lsGet(GH_SYNC)||0);
+  if(!(Number(CATALOG.updated)>last)) return;
+  let its=[], pr={}, st={};
+  try{ its=JSON.parse(lsGet("jk-items")||"[]"); pr=JSON.parse(lsGet("jk-prices")||"{}"); st=JSON.parse(lsGet("jk-settings")||"{}"); }catch(e){}
+  const now=Date.now();
+  (CATALOG.items||[]).forEach(c=>{
+    const k=its.findIndex(x=>x.id===c.id);
+    if(k>=0){ const o=its[k]; its[k]={...o, name:c.name, sec:c.sec, cat:c.cat, photo:c.photo||null, price:c.price, priceTs:now}; delete pr[c.id]; if(!c.inStock){ its[k].qty=0; its[k].qtyTs=now; } else if(qtyOf(o,its)<=0){ its[k].qty=1; its[k].qtyTs=now; } }
+    else its.push({id:c.id, name:c.name, sec:c.sec, cat:c.cat||"Без категории", cost:0, price:c.price, qty:c.inStock?1:0, qtyTs:now, priceTs:now, barcode:null, example:false, photo:c.photo||null});
+  });
+  const sh=CATALOG.shop||{}; if(sh.phone||sh.address||sh.hours) st={...st, ...sh};
+  lsSet("jk-items",JSON.stringify(its)); lsSet("jk-prices",JSON.stringify(pr)); lsSet("jk-settings",JSON.stringify(st));
+  lsSet(GH_SYNC, String(CATALOG.updated));
+}
+function qtyOf(it){ let ops=[]; try{ ops=JSON.parse(lsGet("jk-ops")||"[]"); }catch(e){} let q=Number(it.qty)||0; ops.forEach(o=>{ const sg=OPS[o.type]?.sign; if(o.itemId===it.id&&sg&&(o.ts||0)>(Number(it.qtyTs)||0)) q+=sg*(Number(o.qty)||0); }); return q; }
+function ghEnterAdmin(){
+  ghMode=true; role="owner"; isAdmin=true;
+  document.body.classList.remove("cashier");
+  buildGrid();
+  const vf=$("#vForm");
+  if(vf && !$("#v-gh")){
+    const bx=document.createElement("div"); bx.id="v-gh"; bx.className="banner ok"; bx.style.cssText="flex-direction:column;align-items:stretch";
+    const t=document.createElement("span"); t.innerHTML="<b>Витрина на GitHub.</b> Кнопка «Сохранить и обновить витрину» сразу обновляет сайт "+GH.owner+".github.io/"+GH.repo+". Клиенты увидят изменения через 1–2 минуты. Для этого один раз понадобится токен GitHub. Продажи, склад и журнал хранятся только на этом телефоне.";
+    const out=document.createElement("button"); out.type="button"; out.className="btn ghost"; out.textContent="Выйти из админки на этом телефоне";
+    out.textContent="Удалить токен GitHub с этого телефона"; out.hidden=!lsGet(GH_TOKEN); out.id="v-gh-out";
+    out.onclick=()=>{ if(!confirm("Удалить токен? Продажи, товары и журнал останутся.")) return; try{ localStorage.removeItem(GH_TOKEN); }catch(e){} out.hidden=true; status("Токен удалён."); };
+    bx.append(t,out);
+    const old=$("#v-download")?.closest(".banner"); if(old){ old.hidden=true; old.before(bx); } else vf.querySelector(".actions").before(bx);
+  }
+  ghSyncFromSite();
+  startLocal();
+  setMode("admin");
+  status("Продажи и товары сохраняются на этом телефоне.");
+}
+function ghLogin(after){
+  if(!GH) return;
+  let sh=$("#ghSheet");
+  if(!sh){ sh=document.createElement("div"); sh.className="sheet"; sh.id="ghSheet"; sh.hidden=true; sh.innerHTML='<div class="panel"></div>'; sh.addEventListener("click",e=>{ if(e.target===sh) sh.hidden=true; }); $("#app").append(sh); }
+  const p=sh.querySelector(".panel"); p.innerHTML="";
+  const f=document.createElement("form"); f.autocomplete="off"; f.style.cssText="display:flex;flex-direction:column;gap:12px";
+  f.innerHTML='<h2>Токен GitHub</h2><p class="hint">Чтобы обновить сайт, вставьте токен GitHub с правом записи (Contents: Read and write) в репозиторий <b></b>. Он сохранится только на этом телефоне, вводить нужно один раз.</p><label>Токен<input type="password" required placeholder="github_pat_…" autocomplete="off" spellcheck="false"></label><p class="hint" data-msg></p><div class="actions"><div><button type="button" class="btn ghost" data-x>Отмена</button><button type="submit" class="btn">Сохранить</button></div></div>';
+  f.querySelector("p b").textContent=GH.owner+"/"+GH.repo;
+  const inp=f.querySelector("input"), msg=f.querySelector("[data-msg]"), sb=f.querySelector("[type=submit]");
+  f.querySelector("[data-x]").onclick=()=>{ sh.hidden=true; };
+  f.onsubmit=async e=>{
+    e.preventDefault(); const tok=inp.value.trim(); if(!tok) return;
+    sb.disabled=true; msg.textContent="Проверяю…";
+    try{
+      const r=await gh("GET", `/repos/${GH.owner}/${GH.repo}`, tok);
+      if(r.permissions && r.permissions.push===false){ msg.textContent="У этого токена нет права записи в репозиторий."; sb.disabled=false; return; }
+      lsSet(GH_TOKEN, tok); sh.hidden=true; const o=$("#v-gh-out"); if(o) o.hidden=false;
+      if(after) after();
+    }catch(err){ msg.textContent=ghErr(err); sb.disabled=false; }
+  };
+  p.append(f); sh.hidden=false; setTimeout(()=>inp.focus(),30);
+}
+if(GH && !(window.claude&&window.claude.use)) ghEnterAdmin();
 })();
 </script></body></html>
